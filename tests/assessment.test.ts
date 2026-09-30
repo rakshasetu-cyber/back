@@ -1,0 +1,13 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assessFlow } from '../src/lib/assessment.ts';
+import type { ParsedFlow, EngineSettings } from '../src/lib/contracts.ts';
+const policy:EngineSettings={minAesKeyLength:128,flagLegacyDh:true,maxPackets:1000000,maxUploadMb:50};
+const base:ParsedFlow={flowId:'one',sourceIp:'192.0.2.1',destinationIp:'198.51.100.1',protocol:'IKE',ikeVersion:'IKEv2',packetCount:2,byteCount:200,spis:[],ikeSpis:[],packetReferences:[1,2],sampleHex:'00',selectedProposal:null,proposalPacket:null,proposalCount:1,negotiationFailureCount:0,retransmissionCount:0,natT:false,avgEntropy:null,avgPacketSize:100,features:{}};
+const modern:ParsedFlow={...base,selectedProposal:{number:1,protocolId:1,transforms:[{type:1,id:20,keyLength:128},{type:2,id:5,keyLength:null},{type:4,id:19,keyLength:null}]}};
+test('No selected proposal remains unknown, never a passing security score',()=>{assert.equal(assessFlow(base,policy).score,null);assert.equal(assessFlow(base,policy).violations.length,0);});
+test('ESP never inherits an IKE crypto profile',()=>{assert.equal(assessFlow({...base,protocol:'ESP'},policy).score,null);});
+test('AES-128 passes default key policy; stricter policy is explicit',()=>{assert.equal(assessFlow(modern,policy).violations.length,0);assert.match(assessFlow(modern,{...policy,minAesKeyLength:256}).violations[0].title,/configured policy/);});
+test('Unknown CHILD_SA PFS is never flagged as disabled',()=>{const a=assessFlow(modern,policy);assert.ok(a.unknownFields.includes('PFS'));assert.ok(!a.violations.some(v=>v.category==='PFS'));});
+test('Legacy selections produce deterministic findings',()=>{const flow={...modern,selectedProposal:{number:1,protocolId:1,transforms:[{type:1,id:3,keyLength:null},{type:2,id:2,keyLength:null},{type:4,id:2,keyLength:null}]}};assert.equal(assessFlow(flow,policy).violations.length,3);assert.deepEqual(assessFlow(flow,policy),assessFlow(flow,policy));});
+test('DH policy toggle changes actual assessment',()=>{const flow={...modern,selectedProposal:{number:1,protocolId:1,transforms:[{type:4,id:2,keyLength:null}]}};assert.equal(assessFlow(flow,{...policy,flagLegacyDh:false}).violations.length,0);});

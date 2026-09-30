@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+const base='http://127.0.0.1:3100';
+async function call(path, body, method='POST') {
+ const r=await fetch(base+path,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const data=await r.json();return {r,data};
+}
+const initial=await call('/api/settings',undefined,'GET');assert.equal(initial.r.status,200);
+assert.equal((await call('/api/model',undefined,'GET')).r.status,200);
+const systemStatus=await call('/api/system',undefined,'GET');assert.equal(systemStatus.r.status,200);assert.equal(typeof systemStatus.data.captures,'number');
+const invalid=await call('/api/settings',{...initial.data,maxPackets:-1},'PUT');assert.equal(invalid.r.status,400);
+const changed={...initial.data,maxPackets:5000,minAesKeyLength:256};assert.equal((await call('/api/settings',changed,'PUT')).r.status,200);assert.deepEqual((await call('/api/settings',undefined,'GET')).data,changed);
+const demo=await call('/api/captures',{profile:'weak'});assert.equal(demo.r.status,201,JSON.stringify(demo.data));assert.equal(typeof demo.data.capture.securityScore,'number');assert.equal(demo.data.capture.isDemo,1);
+const id=demo.data.capture.id;
+const detail=(await call(`/api/captures/${id}`,undefined,'GET')).data;
+assert.equal(detail.analysis.totalPackets,122);assert.equal(detail.analysis.sessions.length,3);assert.ok(detail.findings.length>=3);assert.equal(detail.analysis.ml.available,false);assert.ok(detail.evidence.every(e=>e.packetReferences.includes('pkt#2')));
+const oldTitles=detail.findings.map(f=>f.title).sort();await call(`/api/captures/${id}`,{});const again=(await call(`/api/captures/${id}`,undefined,'GET')).data;assert.deepEqual(again.findings.map(f=>f.title).sort(),oldTitles);
+const settings=await call('/api/settings',initial.data,'PUT');assert.equal(settings.r.status,200);
+const modern=await call('/api/captures',{profile:'secure'});assert.equal(modern.r.status,201);const modernDetail=(await call(`/api/captures/${modern.data.capture.id}`,undefined,'GET')).data;assert.equal(modernDetail.findings.length,0);assert.equal(modern.data.capture.riskLevel,'Unknown');
+const form=new FormData();form.append('file',new Blob(['not a capture']),'bad.pcap');assert.equal((await fetch(base+'/api/captures',{method:'POST',body:form})).status,400);
+const malformed=new FormData();malformed.append('file',new Blob([Buffer.from('d4c3b2a1','hex')]),'truncated.pcap');const failed=await fetch(base+'/api/captures',{method:'POST',body:malformed});assert.equal(failed.status,422);
+const failedData=await failed.json();assert.equal(failedData.capture.status,'Failed');assert.equal(failedData.capture.sessions,0);
+const uploaded=new FormData();uploaded.append('file',new Blob([await fs.readFile(`test-output/runtime/uploads/${id}.pcap`)]),'observed.pcap');const uploadedResponse=await fetch(base+'/api/captures',{method:'POST',body:uploaded});assert.equal(uploadedResponse.status,201);const uploadedData=await uploadedResponse.json();assert.equal(uploadedData.capture.isDemo,0);
+const pdf=await fetch(base+'/api/reports',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({captureId:id,format:'pdf'})});assert.equal(pdf.headers.get('content-type'),'application/pdf');const bytes=Buffer.from(await pdf.arrayBuffer());assert.equal(bytes.subarray(0,5).toString(),'%PDF-');await fs.writeFile('test-output/assessment.pdf',bytes);
+const report=await call('/api/reports',{captureId:id,format:'json'});assert.equal(report.data.capture.securityScore,demo.data.capture.securityScore);assert.equal(report.data.findings.length,detail.findings.length);
+const customized=await call('/api/reports',{captureId:id,format:'json',sections:['summary'],notes:'Analyst handoff',perspective:'red'});assert.deepEqual(customized.data.includedSections,['summary']);assert.equal(customized.data.analystNotes,'Analyst handoff');assert.equal(customized.data.perspective,'red');
+const search=(await call('/api/search?q=192.0.2',undefined,'GET')).data;assert.ok(search.results.length);
+assert.equal((await call('/api/live',{interface:'invalid',seconds:10,authorized:false})).r.status,400);
+assert.equal((await fetch(base+'/api/settings',{headers:{Origin:'https://example.com'}})).status,403);
+await call(`/api/captures/${failedData.capture.id}`,undefined,'DELETE');assert.equal((await call(`/api/captures/${failedData.capture.id}`,undefined,'GET')).r.status,404);
+console.log(JSON.stringify({passed:true,weakCapture:id,modernCapture:modern.data.capture.id,pdfBytes:bytes.length,findings:detail.findings.length},null,2));

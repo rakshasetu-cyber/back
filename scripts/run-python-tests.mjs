@@ -1,0 +1,10 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+const local=process.platform==='win32'?'.venv/Scripts/python.exe':'.venv/bin/python';
+const python=process.env.RAKSHASETU_PYTHON || (existsSync(local)?local:'python');
+const testTemp=resolve('test-output','python-tmp');
+mkdirSync(testTemp,{recursive:true});
+const result=spawnSync(python,['-m','unittest','discover','-s','tests','-p','test_*.py'],{stdio:'inherit',env:{...process.env,TEMP:testTemp,TMP:testTemp}});
+if(result.error)console.error(result.error.message);
+process.exit(result.status ?? 1);
